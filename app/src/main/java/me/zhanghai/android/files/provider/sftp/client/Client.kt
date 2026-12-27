@@ -11,6 +11,7 @@ import me.zhanghai.android.files.provider.common.NotifyEntryModifiedSeekableByte
 import me.zhanghai.android.files.R
 import me.zhanghai.android.files.app.application
 import me.zhanghai.android.files.util.closeSafe
+import me.zhanghai.android.files.util.findCauseByClass
 import net.schmizz.keepalive.KeepAliveProvider
 import net.schmizz.keepalive.KeepAliveRunner
 import net.schmizz.sshj.DefaultConfig
@@ -216,6 +217,11 @@ object Client {
         } catch (e: SFTPException) {
             throw ClientException(e)
         } catch (e: IOException) {
+            if (Thread.currentThread().isInterrupted
+                || e.findCauseByClass<InterruptedException>() != null) {
+                // Canceled by ourselves, the connection is fine and may be busy with an upload.
+                throw ClientException(e)
+            }
             dropClient(authority, client)
             try {
                 block(getClient(authority))

@@ -6,6 +6,8 @@
 package me.zhanghai.android.files.filelist
 
 import android.os.AsyncTask
+import android.os.Handler
+import android.os.Looper
 import java8.nio.file.DirectoryIteratorException
 import java8.nio.file.Path
 import me.zhanghai.android.files.file.FileItem
@@ -29,6 +31,13 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
     @Volatile
     private var isChangedWhileInactive = false
 
+    // Satria build: only used on the main thread. A superseded or closed load must not publish its
+    // result: it was interrupted, so it would show an error although nothing went wrong.
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var generation = 0
+    private var isLoading = false
+    private var isChangedWhileLoading = false
+
     init {
         loadValue()
         observer = PathObserver(path) { onChangeObserved() }
@@ -36,6 +45,9 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
 
     fun loadValue() {
         future?.cancel(true)
+        val loadGeneration = ++generation
+        isLoading = true
+        isChangedWhileLoading = false
         value = Loading(value?.value)
         future = (AsyncTask.THREAD_POOL_EXECUTOR as ExecutorService).submit<Unit> {
             val value = try {
@@ -57,12 +69,32 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
             } catch (e: Exception) {
                 Failure(valueCompat.value, e)
             }
-            postValue(value)
+            mainHandler.post { onLoaded(loadGeneration, value) }
+            Unit
+        }
+    }
+
+    private fun onLoaded(loadGeneration: Int, value: Stateful<List<FileItem>>) {
+        if (loadGeneration != generation) {
+            return
+        }
+        isLoading = false
+        this.value = value
+        if (isChangedWhileLoading) {
+            isChangedWhileLoading = false
+            // Don't retry by ourselves after an error, the user can refresh.
+            if (value is Success) {
+                onChangeObserved()
+            }
         }
     }
 
     private fun onChangeObserved() {
-        if (hasActiveObservers()) {
+        if (isLoading) {
+            // A file being uploaded changes all the time. Let the running load finish instead of
+            // interrupting it every second, then load once more.
+            isChangedWhileLoading = true
+        } else if (hasActiveObservers()) {
             loadValue()
         } else {
             isChangedWhileInactive = true
@@ -78,6 +110,7 @@ class FileListLiveData(private val path: Path) : CloseableLiveData<Stateful<List
 
     override fun close() {
         observer.close()
+        ++generation
         future?.cancel(true)
     }
 }
